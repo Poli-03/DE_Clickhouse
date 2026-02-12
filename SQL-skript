@@ -1,0 +1,88 @@
+CREATE TABLE user_events (
+    user_id UInt32,
+    event_type String,
+    points_spent UInt32,
+    event_time DateTime
+) ENGINE = MergeTree()
+ORDER BY (event_time, user_id)
+
+ALTER TABLE user_events
+MODIFY TTL event_time + INTERVAL 30 DAY;
+
+CREATE TABLE user_events_dailt_aggreg (
+    total_points_spend AggregateFunction (sum, UInt32),
+    total_actionas AggregateFunction (count),
+    unique_user AggregateFunction (uniq, UInt32),
+    event_type String,
+    event_date DATE
+) ENGINE = AggregatingMergeTree()
+ORDER BY (event_type, event_date)
+TTL event_date + INTERVAL 180 DAY;
+
+CREATE MATERIALIZED VIEW user_events_dailt_aggreg_mv
+TO user_events_dailt_aggreg
+AS
+SELECT
+    event_type,
+    toDate(event_time) AS event_date,
+    uniqState(user_id) AS unique_user,
+    sumState(points_spent) AS total_points_spend,
+    countState() AS total_actionas
+FROM user_events
+GROUP BY event_type, event_date
+
+SELECT
+    event_type,
+    event_date,
+    uniqMerge(unique_user) AS unique_users,
+    sumMerge(total_points_spend) AS total_points_spend,
+    countMerge(total_actionas) AS total_actionas
+FROM user_events_dailt_aggreg
+GROUP BY event_type, event_date
+
+WITH first_action AS (
+    SELECT
+        user_id,
+        toDate(MIN(event_time)) AS user_day_start
+    FROM user_events
+    GROUP BY user_id
+),
+
+action_in_7day AS (
+    SELECT DISTINCT
+        fa.user_id
+    FROM first_action fa
+    JOIN user_events ue
+        ON fa.user_id=ue.user_id
+        AND fa.user_day_start < toDate(ue.event_time)
+        AND toDate(ue.event_time) <= addDays(fa.user_day_start, 7))
+
+SELECT
+    COUNT(DISTINCT fa.user_id) AS total_user_day_0,
+    COUNT(DISTINCT a7.user_id) AS returned_in_7d,
+    ROUND(COUNT(DISTINCT a7.user_id) * 100.0 / NULLIF(COUNT(DISTINCT fa.user_id), 0), 2) AS precent
+FROM first_action fa
+LEFT JOIN action_in_7day a7
+    ON fa.user_id=a7.user_id;
+
+INSERT INTO user_events VALUES
+(1, 'login', 0, now() - INTERVAL 10 DAY),
+(2, 'signup', 0, now() - INTERVAL 10 DAY),
+(3, 'login', 0, now() - INTERVAL 10 DAY),
+(1, 'login', 0, now() - INTERVAL 7 DAY),
+(2, 'login', 0, now() - INTERVAL 7 DAY),
+(3, 'purchase', 30, now() - INTERVAL 7 DAY),
+(1, 'purchase', 50, now() - INTERVAL 5 DAY),
+(2, 'logout', 0, now() - INTERVAL 5 DAY),
+(4, 'login', 0, now() - INTERVAL 5 DAY),
+(1, 'login', 0, now() - INTERVAL 3 DAY),
+(3, 'purchase', 70, now() - INTERVAL 3 DAY),
+(5, 'signup', 0, now() - INTERVAL 3 DAY),
+(2, 'purchase', 20, now() - INTERVAL 1 DAY),
+(4, 'logout', 0, now() - INTERVAL 1 DAY),
+(5, 'login', 0, now() - INTERVAL 1 DAY),
+(1, 'purchase', 25, now()),
+(2, 'login', 0, now()),
+(3, 'logout', 0, now()),
+(6, 'signup', 0, now()),
+(6, 'purchase', 100, now());
